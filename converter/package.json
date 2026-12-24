@@ -1,0 +1,8 @@
+{
+  "name": "zg-101ze-button-converter-tests",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "scripts": {"test": "node check_converter.mjs"},
+  "devDependencies": {"zigbee-herdsman-converters": "26.139.0"}
+}

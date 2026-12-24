@@ -1,0 +1,796 @@
+--- a/src/app.c
++++ b/src/app.c
+@@ -43,14 +43,52 @@
+     }
+ }
+ 
++#ifdef SCENE_BUTTON_0
++#include "hal/timer.h"
++#include "hal/gpio.h"
++static uint32_t service_start;
++static bool service_open;
++static bool service_low;
++
++static void service_edge(hal_gpio_pin_t pin, void *arg) {
++    (void)arg;
++    bool low = !hal_gpio_read(pin);
++    if (low && !service_low) {
++        service_start = hal_millis();
++        service_open = true;
++    }
++    service_low = low;
++}
++
++int scene_service_active(void) {
++    if (service_open && (uint32_t)(hal_millis() - service_start) >= 12000u)
++        service_open = false;
++    return service_open;
++}
++#endif
++
+ void app_init(void) {
++#ifdef SCENE_BUTTON_0
++    hal_gpio_pin_t service = hal_gpio_parse_pin("B7");
++    hal_gpio_init(service, 1, HAL_GPIO_PULL_UP);
++    hal_gpio_callback(service, service_edge, NULL);
++    service_start = hal_millis();
++    service_open = true;
++    service_low = !hal_gpio_read(service);
++#endif
++#ifndef SCENE_BUTTON_0
+     handle_version_changes();
++#endif
+     parse_config(); // Does most of the setup, including all callbacks
+                     // registration
++#ifndef SCENE_BUTTON_0
+     hal_zigbee_init_ota();
++#endif
+     init_global_attr_write_callback();
+ 
++#ifndef SCENE_BUTTON_0
+     process_device_type_change();
++#endif
+ }
+ 
+ static bool boot_announce_sent = false;
+@@ -60,6 +98,25 @@
+     poll_control_cluster_update();
+ #endif
+ 
++#ifdef SCENE_BUTTON_0
++    static uint32_t attempted, interval;
++    hal_zigbee_network_status_t state = hal_zigbee_get_network_status();
++    if (state == HAL_ZIGBEE_NETWORK_JOINED) {
++        interval = 0;
++        if (!boot_announce_sent) {
++            boot_announce_sent = true;
++            hal_zigbee_send_announce();
++        }
++    } else {
++        boot_announce_sent = false;
++        if (state == HAL_ZIGBEE_NETWORK_NOT_JOINED &&
++            (!interval || (uint32_t)(hal_millis() - attempted) >= interval)) {
++            attempted = hal_millis();
++            interval = !interval ? 5000 : interval >= 60000 ? 120000 : interval * 2;
++            hal_zigbee_start_network_steering();
++        }
++    }
++#else
+     // TODO: add jitter to avoid all devices trying to join at once
+     if (hal_zigbee_get_network_status() != HAL_ZIGBEE_NETWORK_JOINED &&
+         hal_zigbee_get_network_status() != HAL_ZIGBEE_NETWORK_JOINING) {
+@@ -70,4 +127,5 @@
+         hal_zigbee_send_announce();
+         boot_announce_sent = true;
+     }
++#endif
+ }
+--- a/src/app.h
++++ b/src/app.h
+@@ -2,6 +2,9 @@
+ #define APP_H
+ 
+ void app_init(void);
++#ifdef SCENE_BUTTON_0
++int scene_service_active(void);
++#endif
+ void app_task(void);
+ 
+ #endif // APP_H
+--- a/src/device_config/config_nv.c
++++ b/src/device_config/config_nv.c
+@@ -39,6 +39,14 @@
+ }
+ 
+ void device_config_read_from_nv() {
++#ifdef SCENE_BUTTON_0
++    // ZG-101ZE has a measured PC2 key and no verified setup key. Never
++    // import an old physical pin mapping into this board-specific image.
++    static const char profile[] = "ja5osu5g;TS004F-SB0;SC2u;M;";
++    memcpy(device_config_str.data, profile, sizeof(profile));
++    device_config_str.size = sizeof(profile) - 1;
++    return;
++#endif
+     hal_nvm_status_t st = 0;
+ 
+     st = hal_nvm_read(NV_ITEM_DEVICE_CONFIG, sizeof(device_config_str),
+--- a/src/device_config/config_parser.c
++++ b/src/device_config/config_parser.c
+@@ -89,6 +89,44 @@
+     }
+ }
+ 
++#ifdef SCENE_BUTTON_0
++// Fixed ZG-101ZE board. Do not run the generic GPIO parser or configure
++// outputs/ADC from stored settings. Only one physical input is confirmed.
++void parse_config(void) {
++    static zigbee_poll_control_cluster poll;
++    static zigbee_battery_cluster power;
++    device_config_read_from_nv();
++    memcpy(basic_cluster.manuName, "\x08" "ja5osu5g", 9);
++    memcpy(basic_cluster.modelId, "\x0a" "TS004F-SB0", 11);
++    buttons_cnt = switch_clusters_cnt = 1;
++    button_t *key = &buttons[0];
++    key->pin = hal_gpio_parse_pin("C2");
++    key->debounce_delay_ms = DEBOUNCE_DELAY_MS;
++    key->pressed_when_high = false;
++    hal_gpio_init(key->pin, 1, HAL_GPIO_PULL_UP);
++    zigbee_switch_cluster *sw = &switch_clusters[0];
++    sw->button = key;
++    sw->mode = ZCL_ONOFF_CONFIGURATION_SWITCH_TYPE_MOMENTARY;
++    sw->action = ZCL_ONOFF_CONFIGURATION_SWITCH_ACTION_TOGGLE_SIMPLE;
++    sw->relay_mode = ZCL_ONOFF_CONFIGURATION_RELAY_MODE_DETACHED;
++    sw->binded_mode = ZCL_ONOFF_CONFIGURATION_BINDED_MODE_SHORT;
++    peripherals_init();
++
++    hal_zigbee_endpoint *ep = &endpoints[0];
++    ep->endpoint = 1;
++    ep->profile_id = ZCL_HA_PROFILE;
++    ep->device_id = 0x0000; // On/Off Switch
++    ep->clusters = clusters;
++    basic_cluster_add_to_endpoint(&basic_cluster, ep);
++    poll_control_cluster_add_to_endpoint(&poll, ep, true);
++    // PB1 is the unused header pad 4. Telink VBAT mode drives this pin high.
++    battery.pin = hal_gpio_parse_pin("B1");
++    battery_init(&battery);
++    battery_cluster_add_to_endpoint(&power, ep);
++    switch_cluster_add_to_endpoint(sw, ep);
++    hal_zigbee_init(ep, 1);
++}
++#else
+ void parse_config() {
+     device_config_read_from_nv();
+     char *cursor = (char *)device_config_str.data;
+@@ -399,6 +437,8 @@
+     printf("Config parsed successfully\r\n");
+ }
+ 
++#endif
++
+ void network_indicator_on_network_status_change(
+     hal_zigbee_network_status_t new_status) {
+     printf("Network status changed to %d\r\n", new_status);
+@@ -410,6 +450,9 @@
+         update_switch_clusters();
+         update_relay_clusters();
+     } else {
++#ifdef SCENE_BUTTON_0
++        scene_button_cancel();
++#endif
+         network_indicator_not_connected(&network_indicator);
+     }
+ }
+--- a/src/device_config/config_parser.h
++++ b/src/device_config/config_parser.h
+@@ -15,6 +15,15 @@
+ 
+ extern battery_t battery;
+ 
++// Battery power does not imply that an ADC pin is available.
++static inline bool board_on_battery(void) {
++#ifdef SCENE_BUTTON_0
++    return true;
++#else
++    return battery.pin != HAL_INVALID_PIN;
++#endif
++}
++
+ void parse_config();
+ void init_reporting();
+ void handle_version_changes();
+--- a/src/stub/commands.c
++++ b/src/stub/commands.c
+@@ -1,4 +1,5 @@
+ #include "commands.h"
++#include "app.h"
+ #include "machine_io.h"
+ 
+ #include "hal/timer.h"
+@@ -69,7 +70,11 @@
+     (void)argc;
+     (void)argv;
+     stub_app_show_status();
++#ifdef SCENE_BUTTON_0
++    io_res_ok("service=%d uptime_ms=%u joined=%d poll_rate_ms=%u", scene_service_active(), hal_millis(),
++#else
+     io_res_ok("uptime_ms=%u joined=%d poll_rate_ms=%u", hal_millis(),
++#endif
+               hal_zigbee_get_network_status(), hal_zigbee_get_poll_rate_ms());
+     return 0;
+ }
+--- a/src/stub/hal/gpio.c
++++ b/src/stub/hal/gpio.c
+@@ -1,3 +1,4 @@
++#include <assert.h>
+ #include "hal/gpio.h"
+ #include "stub/machine_io.h"
+ #include <stdint.h>
+@@ -24,6 +25,10 @@
+ 
+ void hal_gpio_init(hal_gpio_pin_t gpio_pin, uint8_t is_input,
+                    hal_gpio_pull_t pull) {
++#ifdef SCENE_BUTTON_0
++    assert(gpio_pin == hal_gpio_parse_pin("C2") || gpio_pin == hal_gpio_parse_pin("B7"));
++    assert(is_input && pull == HAL_GPIO_PULL_UP);
++#endif
+     if (gpio_pin >= MAX_GPIO_PINS)
+         return;
+ 
+--- a/src/stub/hal/zigbee.c
++++ b/src/stub/hal/zigbee.c
+@@ -1,6 +1,7 @@
+ #include "hal/zigbee.h"
+ #include "stub/machine_io.h"
+ #include <stdint.h>
++#include <assert.h>
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <string.h>
+@@ -49,6 +50,24 @@
+         exit(1);
+     }
+ 
++#ifdef SCENE_BUTTON_0
++    assert(ep_count == 1 && ep_list->endpoint == 1);
++    assert(ep_list->profile_id == 0x0104 && ep_list->device_id == 0);
++    unsigned clients = 0;
++    for (unsigned i = 0; i < ep_list->cluster_count; ++i) {
++        const hal_zigbee_cluster *cl = &ep_list->clusters[i];
++        assert(cl->cluster_id != 0x19);
++        if (cl->cluster_id == 0 || cl->cluster_id == 7) {
++            for (unsigned j = 0; j < cl->attribute_count; ++j)
++                assert(cl->attributes[j].flag == ATTR_READONLY);
++        }
++        if (!cl->is_server) {
++            assert(cl->cluster_id == 6);
++            ++clients;
++        }
++    }
++    assert(clients == 1);
++#endif
+     endpoints       = ep_list;
+     endpoints_count = ep_count;
+ 
+@@ -160,6 +179,14 @@
+ }
+ 
+ hal_zigbee_status_t hal_zigbee_send_cmd_to_bindings(const hal_zigbee_cmd *cmd) {
++#ifdef SCENE_BUTTON_0
++    if (cmd->cluster_id == 6) {
++        assert(cmd->profile_id == 0x0104 && cmd->endpoint == 1);
++        assert(cmd->cluster_specific && cmd->direction == HAL_ZIGBEE_DIR_CLIENT_TO_SERVER);
++        assert(cmd->command_id == 0 || cmd->command_id == 2);
++        assert(!cmd->manufacturer_code && !cmd->payload_len);
++    }
++#endif
+     if (!cmd)
+         return HAL_ZIGBEE_ERR_BAD_ARG;
+ 
+@@ -208,6 +235,12 @@
+         return HAL_ZIGBEE_ERR_NOT_JOINED;
+     }
+ 
++#ifdef SCENE_BUTTON_0
++    assert(value_len == 1 || value_len == 2);
++    const uint8_t *bytes = value;
++    io_evt("sb_report cluster=%u attr=%u value=%u", cluster_id, attr_id,
++           bytes[0] + (value_len == 2 ? (unsigned)bytes[1] * 256u : 0u));
++#endif
+     io_log("ZIGBEE",
+            "Sending attribute report: ep=%d, cluster=0x%04x, attr=0x%04x, "
+            "type=0x%02x, len=%d",
+--- a/src/stub/stub_app.c
++++ b/src/stub/stub_app.c
+@@ -222,6 +222,10 @@
+         return -1;
+ 
+     if (attr->flag == ATTR_READONLY) {
++#ifdef SCENE_BUTTON_0
++        // Mirror the access mask used by the Telink ZCL attribute table.
++        return -4;
++#endif
+         io_log("ZIGBEE", "Warning: Writing to read-only attribute\n");
+     }
+ 
+--- a/src/telink/Makefile
++++ b/src/telink/Makefile
+@@ -51,7 +51,7 @@
+ 
+ 
+ # Compiler and linker flags
+-GCC_FLAGS := \
++GCC_FLAGS := $(CPPFLAGS) \
+ 	-O2 \
+ 	-ffunction-sections \
+ 	-fdata-sections \
+@@ -166,6 +166,12 @@
+ 	$(SRC_DIR)/zigbee/cover_cluster.c \
+ 	$(SRC_DIR)/zigbee/battery_cluster.c 
+ 
++# TC32 -Os emits truncated switch tables. Force comparisons in application and SDK sources.
++ifneq ($(filter -DSCENE_BUTTON_0,$(CPPFLAGS)),)
++    TELINK_SOURCES := $(filter-out ota_reformating/% hal/zigbee_ota.c,$(TELINK_SOURCES))
++    GCC_FLAGS := $(subst -O2,-Os -fno-jump-tables,$(GCC_FLAGS))
++endif
++
+ # All application sources
+ ALL_TELINK_SOURCES := $(TELINK_SOURCES) $(COMMON_SOURCES)
+ 
+--- a/src/telink/configs/app_cfg.h
++++ b/src/telink/configs/app_cfg.h
+@@ -51,7 +51,11 @@
+ /* #define ZCL_IAS_ZONE_SUPPORT 1     */ /* IAS Zone cluster (disabled) */
+ #define ZCL_POLL_CTRL_SUPPORT          1 /* Poll control cluster */
+ #define ZCL_GROUP_SUPPORT              1 /* Groups cluster */
++#ifdef SCENE_BUTTON_0
++#define ZCL_OTA_SUPPORT                0
++#else
+ #define ZCL_OTA_SUPPORT                1 /* OTA upgrade cluster */
++#endif
+ #define ZCL_WINDOW_COVERING_SUPPORT    1 /* Window covering cluster */
+ 
+ /* Zigbee Features */
+--- a/src/telink/hal/system.c
++++ b/src/telink/hal/system.c
+@@ -9,6 +9,10 @@
+ void hal_system_reset(void) {
+     // Telink 8258 system reset
+     mcu_reset();
++#ifdef SCENE_BUTTON_0
++    // The SDK reset helper writes a register. Do not return if reset is delayed.
++    for (;;) {}
++#endif
+ }
+ 
+ void hal_factory_reset(void) {
+--- a/src/telink/hal/timer.c
++++ b/src/telink/hal/timer.c
+@@ -4,8 +4,17 @@
+ #pragma pack(pop)
+ #include <stdint.h>
+ 
++#ifdef SCENE_BUTTON_0
++#include "scene_clock.h"
++static scene_clock_t scene_clock;
++uint32_t hal_millis(void) {
++    return scene_clock_step(&scene_clock, clock_time());
++}
++#else
+ uint32_t hal_millis() {
+     // Convert system ticks directly to milliseconds
+     // clock_time() returns ticks at 16MHz, so divide by 16000 for milliseconds
+     return clock_time() / CLOCK_16M_SYS_TIMER_CLK_1MS;
+ }
++
++#endif
+--- a/src/telink/hal/zigbee_network.c
++++ b/src/telink/hal/zigbee_network.c
+@@ -62,6 +62,15 @@
+     NULL,
+ };
+ 
++static void sb_rejoin(void) {
++    u8 status = zb_rejoinReqWithBackOff(zb_apsChannelMaskGet(), g_bdbAttrs.scanDuration);
++#ifdef SCENE_BUTTON_0
++    steeringInProgress = (status == RET_OK);
++#else
++    (void)status;
++#endif
++}
++
+ static void notify_about_network_status_change() {
+     if (network_status_change_callback != NULL) {
+         network_status_change_callback(hal_zigbee_get_network_status());
+@@ -78,14 +87,16 @@
+ void bdb_init_callback(u8 status, u8 joinedNetwork) {
+     if (status == BDB_INIT_STATUS_SUCCESS) {
+         if (joinedNetwork) {
++#ifndef SCENE_BUTTON_0
+             ota_queryStart(OTA_QUERY_INTERVAL);
++#endif
+       #ifdef ZB_ED_ROLE
+             zb_setPollRate(POLL_RATE);
+       #endif
+         }
+     } else {
+         if (joinedNetwork) {
+-            zb_rejoinReqWithBackOff(zb_apsChannelMaskGet(), g_bdbAttrs.scanDuration);
++            sb_rejoin();
+         }
+     }
+     notify_about_network_status_change();
+@@ -95,7 +106,9 @@
+     printf("BDB commissioning callback, status: %d\r\n", status);
+     switch (status) {
+     case BDB_COMMISSION_STA_SUCCESS:
++#ifndef SCENE_BUTTON_0
+         ota_queryStart(OTA_QUERY_INTERVAL);
++#endif
+ #ifdef ZB_ED_ROLE
+         // Need set poll rate manually,
+         // to avoid bugs related to no poll task
+@@ -123,12 +136,21 @@
+     case BDB_COMMISSION_STA_NOT_PERMITTED:
+         break;
+     case BDB_COMMISSION_STA_NO_SCAN_RESPONSE:
++#ifdef SCENE_BUTTON_0
++        steeringInProgress = 0;
++        break;
++#endif
+     case BDB_COMMISSION_STA_PARENT_LOST:
+-        zb_rejoinReqWithBackOff(zb_apsChannelMaskGet(), g_bdbAttrs.scanDuration);
++        sb_rejoin();
+         break;
+     case BDB_COMMISSION_STA_REJOIN_FAILURE:
++#ifdef SCENE_BUTTON_0
++        // Let app_task apply backoff before the next request.
++        steeringInProgress = 0;
++        break;
++#endif
+         if (!zb_isDeviceFactoryNew()) {
+-            zb_rejoinReqWithBackOff(zb_apsChannelMaskGet(), g_bdbAttrs.scanDuration);
++            sb_rejoin();
+         }
+         break;
+     default:
+@@ -169,6 +191,13 @@
+ 
+ void hal_zigbee_start_network_steering(void) {
+     printf("Starting network steering\r\n");
++#ifdef SCENE_BUTTON_0
++    if (!zb_isDeviceFactoryNew()) {
++        // Keep commissioned identity, counters and bindings. Never leave or factory reset.
++        sb_rejoin();
++        return;
++    }
++#endif
+     u8 res = bdb_networkSteerStart();
+     if (res == 0) {
+         steeringInProgress = 1;
+--- a/src/telink/hal/zigbee_zcl.c
++++ b/src/telink/hal/zigbee_zcl.c
+@@ -217,6 +217,12 @@
+                 attr_table_ptr->type   = attr->data_type_id;
+                 attr_table_ptr->access =
+                     ACCESS_CONTROL_READ | ACCESS_CONTROL_REPORTABLE;
++#ifdef SCENE_BUTTON_0
++                // Prevent automatic reports of unclassified edges.
++                if (cluster->cluster_id == ZCL_CLUSTER_MULTISTATE_INPUT_BASIC ||
++                    cluster->cluster_id == ZCL_CLUSTER_POWER_CFG)
++                    attr_table_ptr->access = ACCESS_CONTROL_READ;
++#endif
+                 if (attr->flag == ATTR_WRITABLE) {
+                     attr_table_ptr->access |= ACCESS_CONTROL_WRITE;
+                 }
+@@ -268,15 +274,24 @@
+         TL_SETSTRUCTCONTENT(dstEpInfo, 0);
+ 
+         dstEpInfo.profileId   = HA_PROFILE_ID;
++#ifdef SCENE_BUTTON_0
++        // Coordinator telemetry only. Lighting commands still use APS bindings.
++        dstEpInfo.dstAddrMode = APS_SHORT_DSTADDR_WITHEP;
++        dstEpInfo.dstAddr.shortAddr = 0;
++        dstEpInfo.dstEp = 1;
++#else
+         dstEpInfo.dstAddrMode = APS_DSTADDR_EP_NOTPRESETNT;
+-
++#endif
+         zclAttrInfo_t *pAttrEntry;
+         pAttrEntry = zcl_findAttribute(endpoint, cluster_id, attr_id);
+-        zcl_sendReportCmd(endpoint, &dstEpInfo, TRUE, ZCL_FRAME_SERVER_CLIENT_DIR,
++        if (!pAttrEntry || pAttrEntry->type != zcl_type_id || !value)
++            return HAL_ZIGBEE_ERR_BAD_ARG;
++        u8 status = zcl_sendReportCmd(endpoint, &dstEpInfo, TRUE, ZCL_FRAME_SERVER_CLIENT_DIR,
+                           cluster_id, pAttrEntry->id, pAttrEntry->type,
+-                          pAttrEntry->data);
+-    }
+-    return HAL_ZIGBEE_OK;
++                          (u8 *)value);
++        return status == ZCL_STA_SUCCESS ? HAL_ZIGBEE_OK : HAL_ZIGBEE_ERR_SEND_FAILED;
++    }
++    return HAL_ZIGBEE_ERR_NOT_JOINED;
+ }
+ 
+ void hal_zigbee_register_on_attribute_change_callback(
+--- a/src/telink/main.c
++++ b/src/telink/main.c
+@@ -13,11 +13,24 @@
+ 
+ #include "app.h"
+ #include "hal/gpio.h"
++#include "hal/timer.h"
+ #include "hal/telink_zigbee_hal.h"
+ #include "hal/zigbee.h"
+ 
+ int real_main(startup_state_e state);
+ 
++#ifdef SCENE_BUTTON_0
++// SWire application linked for address zero. Never copy or invalidate slots.
++#if BOOT_LOADER_MODE || APP_IMAGE_ADDR != 0 || NV_BASE_ADDRESS != 0x34000 || NV_BASE_ADDRESS2 != 0x7A000
++#error "Unexpected 512 KiB flash layout"
++#endif
++#if !ZB_ED_ROLE || !PM_ENABLE || ZB_MAC_RX_ON_WHEN_IDLE || UART_PRINTF_MODE || ZCL_OTA_SUPPORT
++#error "Expected sleepy end device without debug UART or OTA"
++#endif
++_attribute_ram_code_sec_ int main(void) {
++    return real_main(drv_platform_init());
++}
++#else
+ static _attribute_ram_code_sec_ bool is_bootloader_mode(void) {
+     // Check if we are in bootloader mode by reading the flag
+     return(*((u32 *)(BOOTLOADER_MODE_MAIN_ADDR + FLASH_TLNK_FLAG_OFFSET)) ==
+@@ -41,6 +54,8 @@
+ 
+     return real_main(state);
+ }
++
++#endif
+ 
+ int real_main(startup_state_e state) {
+     uint8_t isRetention = (state == SYSTEM_DEEP_RETENTION) ? 1 : 0;
+@@ -66,7 +81,7 @@
+     }
+ #endif
+ 
+-    if (battery.pin != HAL_INVALID_PIN) {
++    if (board_on_battery()) {
+         // Use lower TX power if battery powered
+         g_zb_txPowerSet = RF_POWER_INDEX_P3p01dBm;
+     }
+@@ -76,6 +91,9 @@
+ 
+     while (1) {
+         drv_wd_clear();
++#ifdef SCENE_BUTTON_0
++        (void)hal_millis(); // sample at every wake, nominal long poll 120 s
++#endif
+         ev_main();
+         drv_wd_clear();
+         tl_zbTaskProcedure();
+@@ -86,12 +104,16 @@
+         drv_wd_clear();
+ 
+ #if PM_ENABLE
++#ifdef SCENE_BUTTON_0
++        // Run the stack and watchdog normally. Only defer sleep on cold boot or service wake.
++        if (scene_service_active()) continue;
++#endif
+         if (!tl_stackBusy() && zb_isTaskDone()) {
+             telink_gpio_hal_setup_wake_ups();
+             // Only use deep retention for battery devices,
+             // as it messes with GPIO output state, and relays cannot be
+             // driven via PULL-ups, it may cause issues.
+-            if (battery.pin != HAL_INVALID_PIN) {
++            if (board_on_battery()) {
+                 telink_gpio_to_pull_for_deep_retention();
+                 drv_pm_lowPowerEnter();
+                 // If we didn't actually enter deep retention, restore GPIO
+--- a/src/zigbee/basic_cluster.c
++++ b/src/zigbee/basic_cluster.c
+@@ -50,7 +50,7 @@
+ void basic_cluster_add_to_endpoint(zigbee_basic_cluster *cluster,
+                                    hal_zigbee_endpoint *endpoint) {
+     // Set power source based on runtime battery configuration
+-    if (battery.pin != HAL_INVALID_PIN) {
++    if (board_on_battery()) {
+         powerSource = POWER_SOURCE_BATTERY;
+     }
+ 
+@@ -86,6 +86,13 @@
+                ATTR_WRITABLE, device_config_str);
+     SETUP_ATTR(12, ZCL_ATTR_BASIC_MULTI_PRESS_RESET_COUNT, ZCL_DATA_TYPE_UINT8,
+                ATTR_WRITABLE, g_multi_press_reset_count);
++#ifdef SCENE_BUTTON_0
++    // The pin mapping and front-button reset behavior are fixed.
++    g_multi_press_reset_count = 0;
++    cluster->attr_infos[7].flag = ATTR_READONLY;
++    cluster->attr_infos[11].flag = ATTR_READONLY;
++    cluster->attr_infos[12].flag = ATTR_READONLY;
++#endif
+     if (network_indicator.has_dedicated_led) {
+         SETUP_ATTR(13, ZCL_ATTR_BASIC_STATUS_LED_STATE, ZCL_DATA_TYPE_BOOLEAN,
+                    ATTR_WRITABLE, network_indicator.manual_state_when_connected);
+@@ -98,8 +105,10 @@
+     endpoint->clusters[endpoint->cluster_count].is_server  = 1;
+     endpoint->cluster_count++;
+ 
++#ifndef SCENE_BUTTON_0
+     device_params_load_from_nv();
+     basic_cluster_load_attrs_from_nv();
++#endif
+     if (hal_zigbee_get_network_status() == HAL_ZIGBEE_NETWORK_JOINED &&
+         network_indicator.has_dedicated_led) {
+         network_indicator_from_manual_state(&network_indicator);
+--- a/src/zigbee/battery_cluster.c
++++ b/src/zigbee/battery_cluster.c
+@@ -17,9 +17,13 @@
+                                      hal_zigbee_endpoint *endpoint) {
+     cluster->endpoint = endpoint->endpoint;
+ 
++#ifdef SCENE_BUTTON_0
++    cluster->voltage_100mv = cluster->percentage_remaining = 0xff;
++#else
+     cluster->voltage_100mv        = 30;  // 3.0V default
+     cluster->percentage_remaining = 200; // 100% in ZCL (0.5% steps)
+ 
++#endif
+     SETUP_ATTR(0, ZCL_ATTR_POWER_CFG_BATTERY_VOLTAGE, ZCL_DATA_TYPE_UINT8,
+                ATTR_READONLY, cluster->voltage_100mv);
+     SETUP_ATTR(1, ZCL_ATTR_POWER_CFG_BATTERY_PERCENTAGE, ZCL_DATA_TYPE_UINT8,
+@@ -40,12 +44,40 @@
+     cluster->refresh_values_task.arg     = cluster;
+     hal_tasks_init(&cluster->refresh_values_task);
+ 
++#ifdef SCENE_BUTTON_0
++    // Defer until the endpoint is registered.
++    hal_tasks_schedule(&cluster->refresh_values_task, 2000);
++#else
+     battery_cluster_update(cluster); // Also schedules next update
++#endif
+ }
+ 
+ void battery_cluster_update(zigbee_battery_cluster *cluster) {
+     battery_status_t status = battery_get_status(&battery);
+ 
++#ifdef SCENE_BUTTON_0
++    static uint8_t intervals;
++    const uint16_t mv = status.voltage_mv;
++    const bool valid = mv >= 1800 && mv <= 3600;
++    uint8_t voltage = valid ? (mv + 50) / 100 : 255;
++    uint8_t charge = valid ? status.charge : 255;
++    // 2-minute checks. Send on join, material voltage change or hourly.
++    static uint8_t last = 255;
++    int delta = (int)voltage - last;
++    cluster->voltage_100mv = voltage;
++    cluster->percentage_remaining = charge;
++    if (hal_zigbee_get_network_status() != HAL_ZIGBEE_NETWORK_JOINED) {
++        last = 255;
++    } else if (valid && (last == 255 || delta >= 2 || delta <= -2 || ++intervals >= 30)) {
++        bool sent = hal_zigbee_send_report_attr(cluster->endpoint, ZCL_CLUSTER_POWER_CFG,
++            ZCL_ATTR_POWER_CFG_BATTERY_VOLTAGE, ZCL_DATA_TYPE_UINT8, &cluster->voltage_100mv, 1) == HAL_ZIGBEE_OK;
++        sent = hal_zigbee_send_report_attr(cluster->endpoint, ZCL_CLUSTER_POWER_CFG,
++            ZCL_ATTR_POWER_CFG_BATTERY_PERCENTAGE, ZCL_DATA_TYPE_UINT8, &cluster->percentage_remaining, 1) == HAL_ZIGBEE_OK && sent;
++        intervals = 0;
++        last = sent ? voltage : 255;
++    }
++    hal_tasks_schedule(&cluster->refresh_values_task, 120000);
++#else
+     cluster->percentage_remaining = status.charge;
+     cluster->voltage_100mv        = status.voltage_mv / 100;
+ 
+@@ -54,4 +86,5 @@
+     hal_zigbee_notify_attribute_changed(cluster->endpoint, ZCL_CLUSTER_POWER_CFG,
+                                         ZCL_ATTR_POWER_CFG_BATTERY_PERCENTAGE);
+     hal_tasks_schedule(&cluster->refresh_values_task, BATTERY_REFRESH_INTERVAL_MS);
++#endif
+ }
+--- a/src/zigbee/general_commands.c
++++ b/src/zigbee/general_commands.c
+@@ -11,6 +11,12 @@
+                                   uint16_t attribute_id) {
+     printf("Attribute changed, ep: %d, cluster: %d, attr: %d\r\n", endpoint,
+            cluster_id, attribute_id);
++#ifdef SCENE_BUTTON_0
++    // The Telink callback sees write requests even for rejected attributes.
++    // Never persist or reboot on attempts to change our fixed configuration.
++    if (cluster_id != ZCL_CLUSTER_POLL_CONTROL)
++        return;
++#endif
+     if (cluster_id == ZCL_CLUSTER_BASIC) {
+         basic_cluster_callback_attr_write_trampoline(attribute_id);
+     } else if (cluster_id == ZCL_CLUSTER_ON_OFF_SWITCH_CONFIG) {
+--- a/src/zigbee/poll_control_cluster.c
++++ b/src/zigbee/poll_control_cluster.c
+@@ -39,8 +39,15 @@
+     uint16_t fast_poll_timeout;
+ } poll_control_nv_config;
+ 
++#ifndef SCENE_BUTTON_0
+ static poll_control_nv_config nv_config_buffer;
+-
++#endif
++
++#ifdef SCENE_BUTTON_0
++// Poll settings are session-only on this first hardware candidate.
++static void poll_control_store_to_nv(zigbee_poll_control_cluster *c) { (void)c; }
++static void poll_control_load_from_nv(zigbee_poll_control_cluster *c) { (void)c; }
++#else
+ static void poll_control_store_to_nv(zigbee_poll_control_cluster *cluster) {
+     nv_config_buffer.check_in_interval   = cluster->check_in_interval;
+     nv_config_buffer.long_poll_interval  = cluster->long_poll_interval;
+@@ -71,6 +78,8 @@
+     cluster->short_poll_interval = nv_config_buffer.short_poll_interval;
+     cluster->fast_poll_timeout   = nv_config_buffer.fast_poll_timeout;
+ }
++
++#endif
+ 
+ // Fast poll mode management
+ 
+--- a/src/zigbee/switch_cluster.c
++++ b/src/zigbee/switch_cluster.c
+@@ -86,10 +86,17 @@
+                                  attribute_id);
+ }
+ 
++#ifdef SCENE_BUTTON_0
++#include "scene_button_0.h"
++#endif
++
+ void switch_cluster_add_to_endpoint(zigbee_switch_cluster *cluster,
+                                     hal_zigbee_endpoint *endpoint) {
+     switch_cluster_by_endpoint[endpoint->endpoint] = cluster;
+     cluster->endpoint = endpoint->endpoint;
++#ifdef SCENE_BUTTON_0
++    front_init(cluster);
++#else
+     switch_cluster_load_attrs_from_nv(cluster);
+ 
+     cluster->button->on_press =
+@@ -98,6 +105,7 @@
+         (ev_button_callback_t)switch_cluster_on_button_release;
+     cluster->button->on_long_press =
+         (ev_button_callback_t)switch_cluster_on_button_long_press;
++#endif
+     cluster->button->callback_param = cluster;
+ 
+     SETUP_ATTR(0, ZCL_ATTR_ONOFF_CONFIGURATION_SWITCH_TYPE, ZCL_DATA_TYPE_ENUM8,
+@@ -118,6 +126,11 @@
+     SETUP_ATTR(7, ZCL_ATTR_ONOFF_CONFIGURATION_SWITCH_BINDING_MODE,
+                ZCL_DATA_TYPE_ENUM8, ATTR_WRITABLE, cluster->binded_mode);
+ 
++#ifdef SCENE_BUTTON_0
++    // Never restore a switch mode whose edges could send two toggles.
++    for (int i = 0; i < 8; ++i)
++        cluster->attr_infos[i].flag = ATTR_READONLY;
++#endif
+     // Configuration
+     endpoint->clusters[endpoint->cluster_count].cluster_id =
+         ZCL_CLUSTER_ON_OFF_SWITCH_CONFIG;
+@@ -158,6 +171,7 @@
+     endpoint->clusters[endpoint->cluster_count].is_server = 1;
+     endpoint->cluster_count++;
+ 
++#ifndef SCENE_BUTTON_0
+     // Output Level for other devices
+     endpoint->clusters[endpoint->cluster_count].cluster_id =
+         ZCL_CLUSTER_LEVEL_CONTROL;
+@@ -165,6 +179,7 @@
+     endpoint->clusters[endpoint->cluster_count].attributes      = NULL;
+     endpoint->clusters[endpoint->cluster_count].is_server       = 0;
+     endpoint->cluster_count++;
++#endif
+ }
+ 
+ // Perform the relay action for ON position (position 1 in ZCL docs)
+--- a/src/zigbee/switch_cluster.h
++++ b/src/zigbee/switch_cluster.h
+@@ -40,5 +40,8 @@
+                                                    uint16_t attribute_id);
+ 
+ void update_switch_clusters(void);
++#ifdef SCENE_BUTTON_0
++void scene_button_cancel(void);
++#endif
+ 
+ #endif

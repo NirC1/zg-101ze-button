@@ -1,0 +1,62 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1000" height="612" viewBox="0 0 1000 612" role="img" aria-labelledby="title desc">
+  <title id="title">ZG-101ZE component side and SWS pin</title>
+  <desc id="desc">Hold the board with the switch above the chip and the five holes on the right. The white dot marks chip pin 1. The fifth pin from the left on the lower edge is PA7 or SWS. It connects to board hole 3, not hole 5. This is a connectivity diagram, not a copper layout.</desc>
+  <defs>
+    <g id="edge" stroke="#949494" stroke-width="2" fill="#484848">
+      <rect x="-138" y="-4" width="20" height="30" rx="4"/>
+      <rect x="-102" y="-4" width="20" height="30" rx="4"/>
+      <rect x="-66" y="-4" width="20" height="30" rx="4"/>
+      <rect x="-30" y="-4" width="20" height="30" rx="4"/>
+      <rect x="6" y="-4" width="20" height="30" rx="4"/>
+      <rect x="42" y="-4" width="20" height="30" rx="4"/>
+      <rect x="78" y="-4" width="20" height="30" rx="4"/>
+      <rect x="114" y="-4" width="20" height="30" rx="4"/>
+    </g>
+    <g id="pad">
+      <circle r="21" fill="#ffb980"/>
+      <circle r="11" fill="#191919"/>
+    </g>
+  </defs>
+  <rect width="1000" height="612" fill="#191919"/>
+  <g fill="#f6f6f6" font-family="system-ui, -apple-system, Arial, sans-serif" font-size="26">
+    <!-- Switch, seen from the component side -->
+    <g transform="translate(256 66)" stroke="#949494" stroke-width="2" fill="#484848">
+      <rect x="-68" y="-33" width="136" height="19" rx="4"/>
+      <rect x="-68" y="14" width="136" height="19" rx="4"/>
+      <rect x="-49" y="-44" width="98" height="88" rx="12" fill="#262626"/>
+      <rect x="-35" y="-30" width="70" height="60" rx="25"/>
+    </g>
+    <text x="345" y="75">Button</text>
+    <!-- QFN32. Pads are enlarged for counting. -->
+    <use xlink:href="#edge" transform="translate(298 484)"/>
+    <use xlink:href="#edge" transform="translate(294 156) rotate(180)"/>
+    <use xlink:href="#edge" transform="translate(132 322) rotate(90)"/>
+    <use xlink:href="#edge" transform="translate(460 318) rotate(-90)"/>
+    <rect x="303" y="480" width="22" height="31" rx="4" fill="#6197e8"/>
+    <rect x="132" y="156" width="328" height="328" rx="12" stroke="#999" stroke-width="2" fill="#262626"/>
+    <circle cx="160" cy="456" r="10"/>
+    <g text-anchor="middle">
+      <text x="296" y="313" font-size="32" font-weight="600">TLSR8258</text>
+      <text x="296" y="354" font-size="27">F512ET32</text>
+      <text x="170" y="577" font-size="23">1</text>
+      <text x="422" y="577" font-size="23">8</text>
+      <text x="314" y="577" fill="#8fbaff" font-weight="600">SWS · pin 5</text>
+    </g>
+    <path d="M314 510V521Q314 531 324 531H574Q586 531 586 519V310Q586 298 598 298H734" fill="none" stroke="#6197e8" stroke-width="5"/>
+    <text x="696" y="95">Board holes</text>
+    <rect x="696" y="128" width="76" height="340" rx="7" fill="none" stroke="#999" stroke-width="2"/>
+    <rect x="713" y="149" width="42" height="42" rx="3" fill="#ffb980"/>
+    <circle cx="734" cy="170" r="11" fill="#191919"/>
+    <use xlink:href="#pad" x="734" y="234"/>
+    <use xlink:href="#pad" x="734" y="298"/>
+    <use xlink:href="#pad" x="734" y="362"/>
+    <use xlink:href="#pad" x="734" y="426"/>
+    <text x="798" y="179">1</text><text x="844" y="179">3V3</text>
+    <text x="798" y="243">2</text><text x="844" y="243">GND</text>
+    <g fill="#8fbaff" font-weight="600">
+      <text x="798" y="307">3</text><text x="844" y="307">SWS</text>
+    </g>
+    <text x="798" y="371">4</text><text x="844" y="371">PB1</text>
+    <text x="798" y="435">5</text><text x="844" y="435">PB7</text>
+  </g>
+</svg>

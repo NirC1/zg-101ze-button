@@ -1,0 +1,50 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Tang • Logic capture</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#0d151e;color:#ebf3fa;font:15px system-ui,sans-serif}main{max-width:1300px;margin:6vh auto;padding:0 4vw}header,nav,footer{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+h1{font-size:clamp(22px,3vw,34px);letter-spacing:-.6px;margin:10px 0 22px}small{letter-spacing:2px;font-weight:bold;color:#73dacc}
+button{background:#192939;color:#eef7ff;border:1px solid #384d60;border-radius:7px;font:inherit;padding:7px 15px;cursor:pointer}button:hover{background:#2c4154}
+canvas{display:block;width:100%;background:#111e2b;border:1px solid #304259;border-radius:10px;margin:18px 0;touch-action:none}
+aside,output,footer{font:14px ui-monospace,monospace;color:#afc4d8}aside{margin-left:auto}footer{margin:22px 0;line-height:1.7}p{color:#a6bbca}
+</style><main><small>TANG PRIMER 20K　 /　 27 MHz</small><h1 id="heading"></h1>
+<nav><button id="fit">Fit</button><button id="minus">−</button><button id="plus">+</button><button id="prev">‹ Edge</button><button id="next">Edge ›</button><aside id="spanInfo"></aside></nav>
+<canvas id="plot"></canvas><output id="info">Click two points to measure time.</output><footer id="stats"></footer>
+<p>Scroll to zoom around the pointer. Drag to pan. Click twice to measure an interval.</p>
+<section id="decoded"></section></main>
+<script>
+const D=/*DATA*/, E=D.events, c=document.querySelector('canvas'),g=c.getContext('2d'),$=id=>document.getElementById(id);
+$('heading').textContent=D.title;
+const colors=['#56dfce','#f3c079','#94b6fa','#ee94c7'];
+$('stats').textContent=D.channels.map(r=>'CH'+r.ch+'   '+r.edges+' edges'+(r.bauds.length?'   Possible 8N1 baud '+r.bauds.join(', '):'')).join('    /    ');
+for (const r of D.channels) {
+ if (!r.frames.length) continue;
+ const box=document.createElement('details'), label=document.createElement('summary'), dump=document.createElement('pre');
+ label.style.cssText='cursor:pointer;color:'+colors[r.ch]+';padding:8px 0';
+ label.textContent='CH'+r.ch+'  ·  '+r.frames.length+' possible bytes at '+r.bauds[0]+' baud, 8N1';
+ dump.style.cssText='font:13px/1.6 ui-monospace,monospace;max-height:260px;overflow:auto;padding:12px;background:#111e2b';
+ dump.textContent='Time (µs)      Hex   ASCII\n'+r.frames.map(([t,v])=>(t*1e6/D.hz).toFixed(3).padStart(12)+'    '+v.toString(16).toUpperCase().padStart(2,'0')+'     '+(v>=32&&v<=126?String.fromCharCode(v):'·')).join('\n');
+ box.append(label,dump);$('decoded').appendChild(box);
+}
+let total=D.end+Math.max(3,Math.ceil(D.end*.015)), start=0,width=total,A=null,B=null,edge=0,drag=null,w,h;
+const fmt=t=>{let u=t*1e6/D.hz;return u>=1e6?(u/1e6).toFixed(4)+' s':u>=1e3?(u/1e3).toFixed(3)+' ms':u.toFixed(3)+' µs'};
+function tick(x){return start+(x-66)*width/(w-86)}
+function draw(){
+ width=Math.min(total,Math.max(4,width));start=Math.max(0,Math.min(total-width,start));
+ w=c.clientWidth; h=95+104*D.channels.length;let d=devicePixelRatio;c.style.height=h+'px';c.width=w*d;c.height=h*d;g.scale(d,d);g.font='12px ui-monospace,monospace';
+ const X=t=>66+(w-86)*(t-start)/width;
+ $('spanInfo').textContent=fmt(width)+' visible';
+ let n=Math.max(2,Math.floor(w/135));
+ for(let i=0;i<n;i++){let t=start+i*width/n,x=X(t);g.fillStyle='#98adbf';g.fillText(fmt(t),x,25);g.fillStyle='#263848';g.fillRect(x,36,1,h-54)}
+ D.channels.forEach((r,j)=>{let y=68+j*104;g.fillStyle=g.strokeStyle=colors[r.ch];g.fillText('CH'+r.ch,16,y+27);let Y=v=>y+((v>>r.ch)&1?0:50);g.save();g.beginPath();g.rect(66,36,w-86,h-54);g.clip();g.beginPath();let prev=Y(E[0][1]);g.moveTo(X(0),prev);for(let [t,v] of E){g.lineTo(X(t),prev);prev=Y(v);g.lineTo(X(t),prev)}g.lineTo(X(total),prev);g.lineWidth=2;g.stroke();g.restore()});
+ for(let a of [A,B])if(a!==null&&a>=start&&a<=start+width){g.fillStyle='#fff';g.fillRect(X(a),34,1,h-50)}
+ $('info').textContent=A===null?'Click two points to measure time.':'A  '+fmt(A)+(B===null?'':'     B  '+fmt(B)+'     Δ  '+fmt(Math.abs(A-B))+'  ('+Math.abs(A-B)+' ticks)');
+}
+function zoom(f,t=start+width/2){let v=Math.max(4,Math.min(total,width*f));start=t-(t-start)*v/width;width=v;draw()}
+$('plus').onclick=()=>zoom(.5);$('minus').onclick=()=>zoom(2);$('fit').onclick=()=>{A=B=null;start=0;width=total;draw()};
+function move(i){edge=Math.min(E.length-1,Math.max(0,edge+i));A=E[edge][0];B=null;start=A-width/2;draw()}
+$('prev').onclick=()=>move(-1);$('next').onclick=()=>move(1);
+c.onwheel=e=>{e.preventDefault();zoom(e.deltaY>0?1.4:1/1.4,tick(e.offsetX))};
+c.onpointerdown=e=>{c.setPointerCapture(e.pointerId);drag=[e.offsetX,start]};
+c.onpointermove=e=>{if(drag){start=drag[1]-(e.offsetX-drag[0])*width/(w-86);draw()}};
+c.onpointerup=e=>{if(drag&&Math.abs(e.offsetX-drag[0])<4){let t=Math.round(Math.max(0,Math.min(total,tick(e.offsetX))));if(A===null||B!==null){A=t;B=null}else B=t}drag=null;draw()};c.onpointercancel=()=>drag=null;onresize=draw;draw()
+</script></html>
