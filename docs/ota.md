@@ -1,16 +1,24 @@
 # Signed Zigbee updates for ZG-101ZE
 
-**Experimental, tested offline.** This branch targets the single-button TLSR8258F512ET32 with 512 KiB flash. The deployed sb0.4a cannot receive an update. It needs a one-time wired installation of an OTA-capable build.
+**Experimental.** This branch targets the single-button TLSR8258F512ET32 with 512 KiB flash. A stock button or sb0.4a needs a one-time wired installation of a compatible receiver. Use sb0.5c or later for the receiver.
 
-**Keep the Tang programmer locked to sb0.4a.** The two experimental images exceed its 128 KiB limit. The new installation and recovery model runs in memory only. Do not feed these images to the existing writer. A successful transfer does not prove that the new image will boot, and there is no automatic rollback.
+**Keep the included Tang programmer locked to sb0.4a.** All SB5 builds exceed its 128 KiB limit. The installation and recovery model in this repository runs in memory only. Do not feed SB5 images to that writer. Check the running version after a transfer. There is no automatic rollback.
 
 | Image | Zigbee model | File version | Purpose |
 | --- | --- | --- | --- |
 | 1.1.3-sb0.4a | TS004F-SB0 | 0x11033015 | Working wired release |
-| 1.1.3-sb0.5a | TS004F-SB5 | 0x11033016 | First installation candidate |
-| 1.1.3-sb0.5b | TS004F-SB5 | 0x11033017 | Signed upgrade for the rehearsal |
+| 1.1.3-sb0.5a | TS004F-SB5 | 0x11033016 | Historical bootstrap, watchdog too short |
+| 1.1.3-sb0.5b | TS004F-SB5 | 0x11033017 | Historical test package, same watchdog problem |
+| 1.1.3-sb0.5c | TS004F-SB5 | 0x11033018 | First receiver with the timing fix |
+| 1.1.3-sb0.5d | TS004F-SB5 | 0x11033019 | Same fix, higher version to test the next update |
 
-Both SB5 builds use the same application with distinct versions. A tap toggles a bound light, a one-second hold sends Off, and the coordinator receives action and battery reports. Endpoint 1 retains the On/Off client and adds an OTA Upgrade client on cluster 0x0019. Only the exact SB5 fingerprint enables OTA in the [converter](../converter/scene_button_0.mjs).
+All SB5 revisions keep the same gestures. A tap toggles a bound light, a one-second hold sends Off, and the coordinator receives action and battery reports. Endpoint 1 retains the On/Off client and adds an OTA Upgrade client on cluster 0x0019. Only the exact SB5 fingerprint enables OTA in the [converter](../converter/scene_button_0.mjs).
+
+## Why the receiver revision matters
+
+On the 24 MHz board, verifying a valid manifest took about 3.3 seconds. The first two receivers reset after about one second, at byte 228, before the first erase. Sending a smaller block cannot change that computation. A fix in a new package only takes effect once it boots. An older receiver needs a controlled migration.
+
+Starting with sb0.5c the [timer code](../firmware/ota/sb_board.c) keeps the watchdog enabled and allows about 12 seconds for this one check. It verifies the previous setting, changes just the high byte of the capture value and checks the readback. The [receiver](../firmware/ota/sb_ota.c) restores the normal interval on both acceptance and rejection. Any timer error blocks staging. The old images remain reproducible to support diagnosis.
 
 ## Run the rehearsal
 
@@ -35,11 +43,11 @@ For separate machines copy the resulting `firmware/artifacts/` directory back to
 
 ```sh
 npm ci --prefix converter
-node firmware/ota/package.mjs sign "$testdir/keys" firmware/artifacts/ota/sb0.5b.bin "$testdir/package"
+node firmware/ota/package.mjs sign "$testdir/keys" firmware/artifacts/ota/sb0.5d.bin "$testdir/package"
 bash firmware/ota/test.sh "$testdir/package"
 ```
 
-The last command needs only the public artifacts and signed package. It never opens a serial port, contacts the bridge or publishes firmware. With `ARCHIVES` set and npm dependencies already installed, it can run without network access.
+The last command simulates sb0.5c receiving sb0.5d. It needs only the build artifacts and signed package. It never opens a serial port, contacts the bridge or publishes firmware. With `ARCHIVES` set and npm dependencies already installed, it can run without network access. Supplying an sb0.5b or sb0.5c package instead runs an older receiver in the simulator. Its simulated CPU has no real watchdog deadline.
 
 ## How the update works
 
@@ -53,7 +61,10 @@ The package includes a local `index.json` and an `.ota` file. The image path in 
 
 ## What is proven and what remains
 
+- On one 512 KiB ZG-101ZE with fixed 3.3 V power, a signed transfer from sb0.5a in B to sb0.5c in A required a temporary watchdog extension on the old receiver. After that the button received sb0.5d in B during a natural wake. No tap, external reset, timer intervention or wired flash programming was needed for this second update. A passive trace captured the longer interval for 3.3 seconds and the normal interval again before the next block.
+- Zigbee2MQTT 2.14.4 delivered both 144,424-byte files via its [per-device upload](https://www.zigbee2mqtt.io/guide/usage/ota_updates.html#per-request-custom-index-firmware). The requests used 48-byte blocks, a 320 ms response delay and a 150,000 ms block request timeout. Each transfer took about 16½ minutes. One notification missed the sleeping receiver. Check for an actual download before retrying. Both new builds announced themselves, completed an interview, retained the On/Off binding and registered their OTA client.
+- An independent readback matched all 144,228 payload bytes of sb0.5d in B. Slot A matched sb0.5c with just its enable byte cleared. Only B was bootable. The original identity and calibration sectors still matched. After a second restart, the button answered a fresh Zigbee update check with version 285421593.
 - The [host tests](../firmware/ota/test_client.c) exercise the same C receiver against simulated flash in both directions. They inject low voltage, wrong identity, stale versions, packet and signature corruption, failed writes, replayed responses, clock wrap, interruption, a lost marker acknowledgement and readback damage.
 - The [integration test](../converter/check_ota.mjs) sends real ZCL frames through the installed herdsman OTA session over pipes. It compares the reconstructed payload with the linked binary and checks the reboot in the flash model.
-- The [wired migration model](../firmware/ota/test_bootstrap.py) uses synthetic non-application data. It stages sb0.5a in an empty slot B while preserving sb0.4a in A. Recovery of A's first sector is modelled only while the rest of A is still intact. The first OTA transfer can reuse A. A later recovery would need a separate, complete application restore that preserves live NV and factory data.
-- Before hardware deployment, establish a durable owner key with a secure backup, qualify a slot-aware wired writer and recovery path on fresh matching reads, confirm boot from slot B, and test the radio, ADC, watchdog, sleep current and signature timing on the chip. Then verify the first signed transfer, reboot, interview, bindings, actions, reports and rejoin on hardware. A key change currently requires wired reprovisioning.
+- The [wired migration model](../firmware/ota/test_bootstrap.py) uses synthetic non-application data. It stages a raw receiver in an empty slot B while preserving sb0.4a in A. Recovery of A's first sector is modelled only while the rest of A is still intact. The first OTA transfer can reuse A. A later recovery would need a separate, complete application restore that preserves live NV and factory data.
+- The bench trial does not establish coin-cell endurance, sleep current, radio range, physical gesture delivery after the update or recovery after a power cut during activation. Before deploying another unit, back up the owner key securely and qualify a slot-aware wired recovery path on fresh matching reads. A key change currently requires wired reprovisioning.

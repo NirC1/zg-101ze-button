@@ -2,7 +2,7 @@
 
 Custom firmware for the **single-button ZG-101ZE with a Telink TLSR8258F512ET32 and 512 KiB flash**. A tap toggles lights through the button’s On/Off bindings. A one-second hold switches them off. The button also reports actions and battery readings to the coordinator.
 
-**Experimental OTA branch** · [sb0.5 build and offline rehearsal](docs/ota.md). The existing sb0.4a requires a wired upgrade first. The Tang writer remains limited to the original image.
+**Experimental OTA branch** · [Signed updates and verification](docs/ota.md). Start with sb0.5c or later for OTA. The existing sb0.4a needs a one-time wired upgrade. The included Tang writer remains limited to the original image.
 
 The working source-only release is **1.1.3-sb0.4a**. It includes the application changes, a Zigbee2MQTT converter and experimental programming tools for the Tang Primer 20K Dock. The build needs separately obtained vendor components. See [licensing and dependencies](THIRD_PARTY.md).
 
