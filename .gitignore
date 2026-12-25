@@ -23,6 +23,7 @@ pending.tmp
 
 # OTA packages and private signing material
 *.ota
+*.ota-request.json
 *.pem
 *.key
 *.p8

@@ -1,5 +1,8 @@
 # Tang Primer 20K bench
 
+> [!WARNING]
+> This writer supports **sb0.4a only**. It cannot install or restore the larger SB5 builds. If your button has an OTA receiver, see [signed updates and recovery limits](../docs/ota.md) before connecting a programmer.
+
 This experimental programmer targets the [tested board and stock build](../docs/validation.md). A different ZG-101ZE may have different wiring, flash layout or firmware. A failed erase can leave the device unbootable. Physical recovery after an interruption is untested.
 
 ## Prepare offline
