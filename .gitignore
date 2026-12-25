@@ -20,3 +20,9 @@ scene-button-private-*/
 scene-button-session-*/
 state.json
 pending.tmp
+
+# OTA packages and private signing material
+*.ota
+*.pem
+*.key
+*.p8

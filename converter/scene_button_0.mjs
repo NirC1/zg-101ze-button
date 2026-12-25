@@ -23,10 +23,21 @@ const power = {
         if (Object.keys(result).length) return result;
     },
 };
-export default {
+const wired = {
     fingerprint: [{modelID:'TS004F-SB0', manufacturerName:'ja5osu5g'}],
     model: 'TS004F-SB0', vendor: 'Custom',
     description: 'ZG-101ZE sb0.4 with bound On/Off, actions and battery',
     fromZigbee:[events, power], toZigbee:[], ota:false,
     exposes:[e.action(['single', 'hold']), e.battery(), e.battery_voltage()],
 };
+
+// Only the new board profile has a signed OTA client. Stock and sb0.4a
+// devices must never be offered one of the custom updates.
+const wireless = {
+    ...wired,
+    fingerprint: [{modelID:'TS004F-SB5', manufacturerName:'ja5osu5g'}],
+    model: 'TS004F-SB5',
+    description: 'ZG-101ZE sb0.5 with bound On/Off, actions, battery and signed OTA',
+    ota:true,
+};
+export default [wired, wireless];

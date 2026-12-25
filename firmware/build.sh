@@ -39,6 +39,10 @@ make -s stub/build stub/build_end_device
 make -C src/stub build_end_device BUILD_DIR=../../build/sb0 'HOST_CC=gcc -DSCENE_BUTTON_0'
 python3 -m pytest -q tests/test_scene_button_0.py
 python3 -m pytest -q tests --ignore=tests/test_scene_button_0.py
+# TC32 GCC 4.5 predates SOURCE_DATE_EPOCH support. Pin the Basic cluster's
+# date to the original release before enforcing the unchanged binary hash.
+sed -i 's/__DATE__/SB0_BUILD_DATE/g' src/zigbee/build_date.h
+sed -i '1i#define SB0_BUILD_DATE "Dec 24 2026"' src/zigbee/build_date.h
 make -C src/telink -j4 build CPPFLAGS=-DSCENE_BUTTON_0 DEVICE_TYPE=end_device IMAGE_TYPE=47002 VERSION_STR=1.1.3-sb0.4a FILE_VERSION=0x11033015 FIRMWARE_BASENAME=scene_button_0 'CONFIG_STR=ja5osu5g;TS004F-SB0;SC2u;M;'
 python3 "$kit/check_image.py" build/telink/bin/scene_button_0.bin
 python3 "$kit/check_link.py" telink_tools/toolchain/tc32/bin/tc32-elf-nm build/telink/scene_button_0.elf build/telink/bin/scene_button_0.bin
@@ -50,3 +54,6 @@ cp "$image" "$kit/artifacts/scene_button_0.bin"
 cd "$kit"
 python3 -B -m unittest -q test_validation
 echo "Verified local image: $kit/artifacts/scene_button_0.bin"
+if [[ -n "${OTA_PUBLIC_KEY:-}" ]]; then
+    (cd "$work/source" && bash "$kit/ota/build.sh")
+fi

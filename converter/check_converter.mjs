@@ -1,15 +1,21 @@
 // Run offline against the same library version as the bridge.
 import assert from 'node:assert/strict';
 import {addExternalDefinition, findByDevice, removeExternalDefinitions} from 'zigbee-herdsman-converters';
-import definition from './scene_button_0.mjs';
+import definitions from './scene_button_0.mjs';
 
 const lookup = (modelID, manufacturerName) => findByDevice({
     modelID, manufacturerName, endpoints: [], type: 'EndDevice',
     powerSource: 'Battery', getEndpoint: () => undefined,
 });
 const name = 'scene_button_0.mjs';
-addExternalDefinition({...definition, externalConverterName: name});
+for (const definition of definitions) addExternalDefinition({...definition, externalConverterName: name});
 try {
+    const ota = await lookup('TS004F-SB5', 'ja5osu5g');
+    assert.equal(ota.model, 'TS004F-SB5');
+    assert.ok(ota.ota);
+    assert.equal(ota.configure, undefined);
+    assert.deepEqual(ota.exposes.map(x=>x.property), ['action','battery','voltage']);
+    assert.notEqual((await lookup('TS004F-SB5','unrelated'))?.model, ota.model);
     const custom = await lookup('TS004F-SB0', 'ja5osu5g');
     assert.equal(custom.model, 'TS004F-SB0');
     assert.deepEqual(custom.exposes.map(x=>x.property), ['action','battery','voltage']);
@@ -21,7 +27,8 @@ try {
     }
     const msg = (data,n=1) => ({endpoint:{ID:1}, device:{ieeeAddr:'fixture'},type:'attributeReport',
                               meta:{zclTransactionSequenceNumber:n},data});
-    const [actions, power] = definition.fromZigbee;
+    assert.equal(definitions[0].fromZigbee, definitions[1].fromZigbee);
+    const [actions, power] = definitions[0].fromZigbee;
     const event=(data,n)=>actions.convert(custom,msg(data,n));
     assert.deepEqual(event({presentValue:1},1),{action:'single'});
     assert.equal(event({presentValue:1},1),undefined);

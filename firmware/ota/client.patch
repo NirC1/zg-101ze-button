@@ -1,0 +1,147 @@
+--- a/src/telink/Makefile
++++ b/src/telink/Makefile
+@@ -169,6 +169,8 @@
+ # TC32 -Os emits truncated switch tables. Force comparisons in application and SDK sources.
+ ifneq ($(filter -DSCENE_BUTTON_0,$(CPPFLAGS)),)
+     TELINK_SOURCES := $(filter-out ota_reformating/% hal/zigbee_ota.c,$(TELINK_SOURCES))
++    TELINK_SOURCES += hal/sb_board.c hal/sb_ota.c hal/monocypher.c hal/monocypher-ed25519.c
++    LIBS += $(shell $(CC) -print-libgcc-file-name)
+     GCC_FLAGS := $(subst -O2,-Os -fno-jump-tables,$(GCC_FLAGS))
+ endif
+ 
+--- a/src/telink/main.c
++++ b/src/telink/main.c
+@@ -17,15 +17,19 @@
+ #include "hal/telink_zigbee_hal.h"
+ #include "hal/zigbee.h"
+ 
++#include "hal/sb_ota.h"
++extern int sb_register(void);
++extern void sb_board_tick(uint32_t now, int joined);
++static int sb_registered;
+ int real_main(startup_state_e state);
+ 
+ #ifdef SCENE_BUTTON_0
+-// SWire application linked for address zero. Never copy or invalidate slots.
++// Both slots execute at address zero. Keep the SDK downloader disabled.
+ #if BOOT_LOADER_MODE || APP_IMAGE_ADDR != 0 || NV_BASE_ADDRESS != 0x34000 || NV_BASE_ADDRESS2 != 0x7A000
+ #error "Unexpected 512 KiB flash layout"
+ #endif
+ #if !ZB_ED_ROLE || !PM_ENABLE || ZB_MAC_RX_ON_WHEN_IDLE || UART_PRINTF_MODE || ZCL_OTA_SUPPORT
+-#error "Expected sleepy end device without debug UART or OTA"
++#error "Expected sleepy end device without debug UART or SDK OTA"
+ #endif
+ _attribute_ram_code_sec_ int main(void) {
+     return real_main(drv_platform_init());
+@@ -66,6 +70,7 @@
+ 
+     if (!isRetention) {
+         app_init();
++        sb_registered = sb_register();
+     }
+ #ifdef ZB_ED_ROLE
+     else {
+@@ -98,6 +103,8 @@
+         drv_wd_clear();
+         tl_zbTaskProcedure();
+         drv_wd_clear();
++        if (sb_registered)
++            sb_board_tick(hal_millis(), hal_zigbee_get_network_status()==HAL_ZIGBEE_NETWORK_JOINED);
+         app_task();
+         drv_wd_clear();
+         report_handler();
+--- a/src/zigbee/poll_control_cluster.c
++++ b/src/zigbee/poll_control_cluster.c
+@@ -1,6 +1,9 @@
+ #ifdef END_DEVICE
+ 
+ #include "poll_control_cluster.h"
++#if defined(SCENE_BUTTON_0) && defined(HAL_TELINK)
++#include "telink/hal/sb_ota.h"
++#endif
+ 
+ #include "cluster_common.h"
+ #include "consts.h"
+@@ -343,6 +346,9 @@
+     uint32_t expected_poll_rate_ms =
+         cluster->in_fast_poll ? QS_TO_MS(cluster->short_poll_interval)
+                               : QS_TO_MS(cluster->long_poll_interval);
++#if defined(SCENE_BUTTON_0) && defined(HAL_TELINK)
++    if (sb_polling()) expected_poll_rate_ms = 100;
++#endif
+     if (hal_zigbee_get_poll_rate_ms() != expected_poll_rate_ms) {
+         hal_zigbee_set_poll_rate_ms(expected_poll_rate_ms);
+     }
+--- a/src/device_config/config_nv.c
++++ b/src/device_config/config_nv.c
+@@ -42,7 +42,7 @@
+ #ifdef SCENE_BUTTON_0
+     // ZG-101ZE has a measured PC2 key and no verified setup key. Never
+     // import an old physical pin mapping into this board-specific image.
+-    static const char profile[] = "ja5osu5g;TS004F-SB0;SC2u;M;";
++    static const char profile[] = "ja5osu5g;TS004F-SB5;SC2u;M;";
+     memcpy(device_config_str.data, profile, sizeof(profile));
+     device_config_str.size = sizeof(profile) - 1;
+     return;
+--- a/src/device_config/config_parser.c
++++ b/src/device_config/config_parser.c
+@@ -97,7 +97,7 @@
+     static zigbee_battery_cluster power;
+     device_config_read_from_nv();
+     memcpy(basic_cluster.manuName, "\x08" "ja5osu5g", 9);
+-    memcpy(basic_cluster.modelId, "\x0a" "TS004F-SB0", 11);
++    memcpy(basic_cluster.modelId, "\x0a" "TS004F-SB5", 11);
+     buttons_cnt = switch_clusters_cnt = 1;
+     button_t *key = &buttons[0];
+     key->pin = hal_gpio_parse_pin("C2");
+@@ -124,6 +124,9 @@
+     battery_init(&battery);
+     battery_cluster_add_to_endpoint(&power, ep);
+     switch_cluster_add_to_endpoint(sw, ep);
++    // zigbee_zcl.c advertises OTA separately. sb_register supplies the handler.
++    ep->clusters[ep->cluster_count].is_server = 0;
++    ep->clusters[ep->cluster_count++].cluster_id = ZCL_CLUSTER_OTA_BOOTLOAD;
+     hal_zigbee_init(ep, 1);
+ }
+ #else
+--- a/src/telink/sdk.mk
++++ b/src/telink/sdk.mk
+@@ -8,7 +8,6 @@
+ 	$(SDK_PATH)/platform/boot/8258/cstartup_8258.S \
+     $(SDK_PATH)/platform/boot/link_cfg.S \
+ 	$(SDK_PATH)/platform/services/b85m/irq_handler.c \
+-	$(SDK_PATH)/platform/tc32/div_mod.S \
+ 	$(SDK_PATH)/platform/chip_8258/flash.c \
+ 	$(SDK_PATH)/platform/chip_8258/flash/flash_common.c \
+ 	$(SDK_PATH)/platform/chip_8258/flash/flash_mid1060c8.c \
+--- a/src/stub/hal/zigbee.c
++++ b/src/stub/hal/zigbee.c
+@@ -53,20 +53,21 @@
+ #ifdef SCENE_BUTTON_0
+     assert(ep_count == 1 && ep_list->endpoint == 1);
+     assert(ep_list->profile_id == 0x0104 && ep_list->device_id == 0);
+-    unsigned clients = 0;
++    unsigned onoff = 0, ota = 0;
+     for (unsigned i = 0; i < ep_list->cluster_count; ++i) {
+         const hal_zigbee_cluster *cl = &ep_list->clusters[i];
+-        assert(cl->cluster_id != 0x19);
++        if (cl->cluster_id == 0x19) assert(!cl->is_server);
+         if (cl->cluster_id == 0 || cl->cluster_id == 7) {
+             for (unsigned j = 0; j < cl->attribute_count; ++j)
+                 assert(cl->attributes[j].flag == ATTR_READONLY);
+         }
+         if (!cl->is_server) {
+-            assert(cl->cluster_id == 6);
+-            ++clients;
+-        }
+-    }
+-    assert(clients == 1);
++            assert(cl->cluster_id == 6 || cl->cluster_id == 0x19);
++            if (cl->cluster_id == 6) ++onoff;
++            if (cl->cluster_id == 0x19) ++ota;
++        }
++    }
++    assert(onoff == 1 && ota == 1);
+ #endif
+     endpoints       = ep_list;
+     endpoints_count = ep_count;
