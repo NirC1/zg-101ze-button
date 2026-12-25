@@ -26,7 +26,10 @@ const {manufacturerCode, imageType, fileVersion} = image.header;
 const identity = {manufacturerCode, imageType, fileVersion};
 assert.equal(manufacturerCode,4417);
 assert.equal(imageType,47002);
-assert.equal(fileVersion,0x11033017);
+const fromVersion=readFileSync(raw).readUInt32LE(2);
+const target=readFileSync(candidate);
+assert.equal(fileVersion,target.readUInt32LE(2));
+assert(fileVersion>fromVersion);
 assert.equal(meta.fileSize,image.raw.length);
 for (const key of Object.keys(identity)) assert.equal(meta[key],identity[key]);
 assert.deepEqual(image.elements.map(x=>x.tagId), [0xf001, 0]);
@@ -37,7 +40,6 @@ assert.equal((crc32(fw.subarray(0,-4))^0xffffffff)>>>0,fw.readUInt32LE(fw.length
 // Verify the actual OTA uses the same key and bytes as the two linked builds.
 const pub=Buffer.from(readFileSync(publicFile,'utf8').trim(),'hex');
 const key=createPublicKey({key:{kty:'OKP',crv:'Ed25519',x:pub.toString('base64url')},format:'jwk'});
-const target=readFileSync(candidate);
 assert(target.includes(pub) && readFileSync(raw).includes(pub));
 assert.equal(fw.length,Math.ceil(target.length/16)*16+4);
 const expected=Buffer.alloc(fw.length-4,0xff);
@@ -73,7 +75,7 @@ try {
         const frame=Zcl.Frame.fromBuffer(0x19,Zcl.Header.fromBuffer(b),b,{});
         const {command,payload,header}=frame;
         if (command.ID===1) {
-            assert.equal(payload.fileVersion,fileVersion-1);
+            assert.equal(payload.fileVersion,fromVersion);
             assert.equal(payload.manufacturerCode,manufacturerCode);
             assert.equal(payload.imageType,imageType);
             assert(!result);

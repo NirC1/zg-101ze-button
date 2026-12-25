@@ -9,6 +9,7 @@
 static uint8_t flash[0x80000], before[0x80000], initial[SB_CAPACITY];
 static uint8_t image[SB_PREFIX+SB_CAPACITY], packet[80], tx[16];
 static uint32_t now, active, target, size, raw, sent, erases, writes, resets;
+static uint32_t offered_version;  // Keep fixed while tests corrupt header bytes.
 static uint8_t seq, command;
 static int low, broken, stuck, lost_ack;
 static uint32_t le32(const uint8_t *b) {
@@ -27,12 +28,32 @@ uint32_t sb_crc(uint32_t crc, const uint8_t *data, unsigned n) {
     return crc;
 }
 void sb_watchdog(void) {}
+#ifdef SB_MANIFEST_TIMER
+static int extended,fail_enter,fail_leave;
+static unsigned auth_started,auth_finished;
+int sb_manifest_timer(int begin) {
+    if (begin) {
+        assert(!extended);
+        if (fail_enter) return 0;
+        extended=1;
+        auth_started++;
+        return 1;
+    }
+    assert(extended);
+    extended=0;
+    auth_finished++;
+    return !fail_leave;
+}
+#endif
 void sb_reset(void) { assert(!flag(active) && flag(target)); resets++; }
 void sb_read(uint32_t a, uint8_t *p, uint16_t n) {
     assert(a+n<=sizeof flash);
     memcpy(p,flash+a,n);
 }
 void sb_erase(uint32_t a) {
+#ifdef SB_MANIFEST_TIMER
+    assert(!extended && auth_started==auth_finished && auth_finished>0);
+#endif
     assert(!low && a>=target && a+4096<=target+SB_CAPACITY && !(a%4096));
     assert(a==target+4096*erases && flag(active) && !flag(target));
     if (!stuck) memset(flash+a,0xff,4096);
@@ -55,7 +76,7 @@ int sb_write(uint32_t a, uint8_t *p, uint16_t n) {
 uint8_t sb_send(uint8_t cmd, uint8_t *data, uint8_t len) {
     assert((cmd==1 || cmd==3 || cmd==6) && len==(cmd==3 ? 14 : 9));
     assert(data[0]==0 && le32(data+1)==0xb79a1141u);
-    assert(le32(data+5)==(cmd==1 ? FILE_VERSION : FILE_VERSION+1));
+    assert(le32(data+5)==(cmd==1 ? FILE_VERSION : offered_version));
     memcpy(tx,data,len);
     command=cmd;
     ++sent;
@@ -105,7 +126,7 @@ static void begin(uint32_t base) {
     offer(le32(image+14),size);
     assert(command==3 && le32(tx+9)==0);
     uint32_t offset, version;
-    assert(sb_progress(&offset,&version)==1 && offset==0 && version==FILE_VERSION+1);
+    assert(sb_progress(&offset,&version)==1 && offset==0 && version==le32(image+14));
 }
 static unsigned make_block(unsigned limit) {
     uint32_t pos=le32(tx+9);
@@ -145,6 +166,15 @@ static void success(void) {
     assert(!memcmp(before,flash,sizeof flash));
 }
 static void tests(void) {
+#ifdef SB_MANIFEST_TIMER
+    begin(SB_SLOT_B); fail_enter=1; transfer(48); fail_enter=0; rejected();
+    assert(!erases && !extended && !auth_started);
+    begin(SB_SLOT_B); fail_leave=1; transfer(48); fail_leave=0; rejected();
+    assert(!erases && !extended && auth_finished==1);
+    begin(SB_SLOT_B); image[126]^=1; transfer(24); image[126]^=1; rejected();
+    assert(!erases && !extended && auth_started==2 && auth_finished==2);
+    puts("PASS watchdog setup failure, restore failure and signature rejection before erase");
+#endif
     boot(0); low=1; sb_tick(now+=5000,1); rejected();
     boot(0); memcpy(flash+target+8,"KNLT",4); sb_tick(now+=5000,1);
     assert(!sent && !erases && flag(0) && flag(SB_SLOT_B));
@@ -210,11 +240,10 @@ static void tests(void) {
 
 // Exchange raw ZCL frames with the pinned Zigbee2MQTT dependency over pipes.
 static void bridge(void) {
-    // Simulate the proposed first installation in B, with A disabled.
-    // The OTA session must be able to bring the new firmware back to A.
-    boot(SB_SLOT_B);
-    flash[8]=0;
-    memcpy(flash+9,"NLT",3);
+    // The initial wired install runs in B. The next wireless install runs in A.
+    boot(FILE_VERSION==0x11033018 ? 0 : SB_SLOT_B);
+    flash[target+8]=0;
+    memcpy(flash+target+9,"NLT",3);
     memcpy(before,flash,sizeof flash);
     query();
     char line[256];
@@ -245,6 +274,8 @@ int main(int argc,char **argv) {
     raw=load(argv[1],initial,sizeof initial);
     size=load(argv[2],image,sizeof image);
     assert(raw>32000 && size>SB_PREFIX+32000 && le32(image+52)==size);
+    offered_version=le32(image+14);
+    assert(le32(initial+2)==FILE_VERSION && offered_version>FILE_VERSION);
     if (argc==4) bridge(); else tests();
     return 0;
 }

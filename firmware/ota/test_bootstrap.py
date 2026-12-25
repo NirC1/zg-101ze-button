@@ -10,6 +10,8 @@ sys.path.insert(0, str(ROOT))
 from validate import validate_candidate, slots, TOTAL, SECTOR, EMPTY, require
 
 public_file = ROOT/"artifacts/ota/ota-public.hex"
+build = "5a"
+versions = {"5a": 0x11033016, "5c": 0x11033018}
 B = 0x40000
 LIMIT = 0x34000
 
@@ -25,9 +27,9 @@ def model(pre, second_read, raw, expected_digest, key):
     require(32000 < len(raw) <= LIMIT and raw[:2] == b"\x58\x80" and slots(raw) == [0],
             "invalid bootstrap size or marker")
     require(struct.unpack_from("<I", raw, 24)[0] == len(raw) and
-            struct.unpack_from("<I", raw, 2)[0] == 0x11033016 and
+            struct.unpack_from("<I", raw, 2)[0] == versions[build] and
             struct.unpack_from("<HH", raw, 18) == (4417,47002) and
-            b"ja5osu5g;TS004F-SB5;SC2u;M;\0" in raw and b"1.1.3-sb0.5a" in raw and
+            b"ja5osu5g;TS004F-SB5;SC2u;M;\0" in raw and f"1.1.3-sb0.{build}".encode() in raw and
             len(key) == 32 and key in raw, "wrong bootstrap identity")
 
     # Slot B is erased and has never held user data in this specific model.
@@ -68,7 +70,7 @@ class Bootstrap(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         original = (ROOT/"artifacts/scene_button_0.bin").read_bytes()
-        cls.raw = (ROOT/"artifacts/ota/sb0.5a.bin").read_bytes()
+        cls.raw = (ROOT/f"artifacts/ota/sb0.{build}.bin").read_bytes()
         cls.pre = original.ljust(LIMIT,b"\xff")+b"\x37"*(B-LIMIT)+b"\xff"*LIMIT+b"\xa5"*(TOTAL-B-LIMIT)
         cls.digest = hashlib.sha256(cls.raw).digest()
         cls.key = bytes.fromhex(Path(public_file).read_text().strip())
@@ -99,4 +101,6 @@ class Bootstrap(unittest.TestCase):
 if __name__ == "__main__":
     if len(sys.argv) > 1 and not sys.argv[1].startswith("-"):
         public_file = sys.argv.pop(1)
+    if len(sys.argv) > 1 and sys.argv[1] in versions:
+        build = sys.argv.pop(1)
     unittest.main()

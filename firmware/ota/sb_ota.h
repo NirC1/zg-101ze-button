@@ -23,6 +23,11 @@ void sb_read(uint32_t address, uint8_t *data, uint16_t len);
 void sb_erase(uint32_t address);
 int sb_write(uint32_t address, uint8_t *data, uint16_t len);
 void sb_watchdog(void);
+// Preserve the exact historical sb0.5a and sb0.5b builds for recovery.
+#if FILE_VERSION >= 0x11033018u
+#define SB_MANIFEST_TIMER 1
+int sb_manifest_timer(int begin);
+#endif
 void sb_reset(void);
 #ifdef SB_TEST
 void sb_power_loss(void);

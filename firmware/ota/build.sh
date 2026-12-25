@@ -17,8 +17,13 @@ cp "$ota"/{sb_board.c,sb_ota.c,sb_ota.h} "$hal/"
 python3 "$ota/public.py" "$OTA_PUBLIC_KEY" > "$hal/sb_public.h"
 mkdir -p "$out"
 cp "$OTA_PUBLIC_KEY" "$out/ota-public.hex"
-for build in 5a 5b; do
-    if [[ $build = 5a ]]; then ver=0x11033016; else ver=0x11033017; fi
+for build in 5a 5b 5c 5d; do
+    case "$build" in
+        5a) ver=0x11033016 ;;
+        5b) ver=0x11033017 ;;
+        5c) ver=0x11033018 ;;
+        5d) ver=0x11033019 ;;
+    esac
     name=sb0.$build
     make -C src/telink -j4 build BUILD_DIR="../../build/$name" \
         CPPFLAGS=-DSCENE_BUTTON_0 DEVICE_TYPE=end_device IMAGE_TYPE=47002 \

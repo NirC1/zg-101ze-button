@@ -21,6 +21,8 @@ def verify(nm, elf, path, key, version, name):
     require(image[:2] == b"\x58\x80" and image[8:12] == b"KNLT", "startup vector")
     require(struct.unpack_from("<I",image,24)[0] == len(image), "firmware header")
     require(struct.unpack_from("<I",image,2)[0] == int(version,0), "file version")
+    guarded = int(version,0) >= 0x11033018
+    require(("sb_manifest_timer" in syms) == guarded, "unexpected manifest timer configuration")
     require(struct.unpack_from("<HH",image,18) == (4417,47002), "manufacturer or image type")
     ram = int.from_bytes(image[12:14], "little")
     require(syms["_ramcode_size_div_16_align_256_"] == ram and image[14:16] == b"\x88\x00"

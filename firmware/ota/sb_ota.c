@@ -66,9 +66,19 @@ static int manifest_valid(void) {
     if (le16(fw)!=0x8058 || le32(fw+2)!=s.version || le16(fw+6)!=0x025d ||
         le32(fw+8)!=KNLT || !le16(fw+12) || le16(fw+12)>0x770 ||
         le16(fw+14)!=0x88 || le32(fw+18)!=ID || le32(fw+24)!=s.total-SB_PREFIX) return 0;
+#ifdef SB_MANIFEST_TIMER
+    if (!sb_manifest_timer(1)) return 0;
+#else
     sb_watchdog();
+#endif
     int valid = crypto_ed25519_check(h+126, sb_public, h, 126)==0;
+#ifdef SB_MANIFEST_TIMER
+    // Always restore the ordinary watchdog before the first erase, even
+    // when verification rejects the input. A timing fault stops the update.
+    if (!sb_manifest_timer(0)) return 0;
+#else
     sb_watchdog();
+#endif
     return valid;
 }
 

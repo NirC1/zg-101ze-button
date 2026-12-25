@@ -78,4 +78,26 @@ uint32_t sb_crc(uint32_t crc, const uint8_t *data, unsigned n) {
     return xcrc32(data,n,crc);
 }
 void sb_watchdog(void) { drv_wd_clear(); }
+#ifdef SB_MANIFEST_TIMER
+#if CLOCK_SYS_CLOCK_HZ != 24000000
+#error "Requalify the manifest watchdog interval for this system clock"
+#endif
+// TLSR8258 timer control at 0x620. Only bits 16..22 of the watchdog
+// capture change. Do not write the adjacent timer status register or
+// disable the watchdog. 91 ticks at 2^18 clocks take 0.994 s at 24 MHz.
+// 1115 ticks take 12.179 s. A valid manifest took about 3.3 s on this MCU.
+int sb_manifest_timer(int begin) {
+    const uint32_t mask = FLD_TMR_WD_EN | FLD_TMR_WD_CAPT;
+    const uint32_t normal = FLD_TMR_WD_EN | (91u << 9);
+    const uint32_t extended = FLD_TMR_WD_EN | (1115u << 9);
+    const uint32_t before = begin ? normal : extended;
+    const uint32_t after = begin ? extended : normal;
+
+    drv_wd_clear();
+    if ((reg_tmr_ctrl & mask) != before) return 0;
+    REG_ADDR8(0x622) = (uint8_t)(after >> 16);
+    drv_wd_clear();
+    return (reg_tmr_ctrl & mask) == after;
+}
+#endif
 void sb_reset(void) { SYSTEM_RESET(); }
